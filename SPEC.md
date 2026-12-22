@@ -39,7 +39,7 @@ A request the service will not or cannot answer gets an error body. The HTTP sta
 - The body may carry other members, such as a legacy member an older client reads, or a list of choices the caller can pick from. A reader ignores members it does not know.
 - An unexpected failure answers `500` with code `internal_error` and a fixed message. The exception text, which can name a host or a file, goes only to the service's log.
 - A wrong method on a contract route answers `405` with `method_not_allowed`, and an unknown path under a contract route's prefix answers `404` with `not_found`, both in this shape.
-- A refusal must not tell a caller that something exists which the caller may not see. When a resource the caller may not use and a resource that does not exist would be refused, both get the same code, status and message.
+- A refusal must not tell a caller that something exists which the caller may not see. When a resource the caller may not use and a resource that does not exist would be refused, both get the same code, status and message. A service never answers `sign_in_required` or `not_available` for such a resource, because those codes say that it exists.
 
 ```json
 {
@@ -82,9 +82,9 @@ These codes are shared. A service uses the shared code wherever one fits, and ad
 
 - `429 rate_limited` means this caller has used its allowance. Another caller would be answered.
 - `503 busy` means the service is at capacity for the kind of work asked for, whoever asks.
-- `503 service_unavailable` means something the service depends on is down. A service whose limiter cannot reach its store refuses with this code rather than letting the work through unlimited.
+- `503 service_unavailable` means something the service depends on is down. Each service decides whether its limiter lets work through or refuses when it cannot reach its store; one that refuses uses this code.
 - Each of the three carries a `Retry-After` header in whole seconds and the same value as `retry_after_seconds` in the body, and has `retryable` set to `true`.
-- A refused request spends none of the caller's allowance.
+- A refused request should spend none of the caller's allowance.
 - A service documents its limits, with their values on that deployment, in its OpenAPI document.
 
 ```json
@@ -119,7 +119,7 @@ A route that takes several inputs in one request, such as a list of identifiers 
 Every success response on a contract route carries a `provenance` object that says what produced the answer.
 
 - `service_version` (required): the release of the service that answered, as it reports itself elsewhere (a footer or a status page).
-- `contract_version` (required): the version of this contract the response follows (section 2). It is not the version of the service's own API.
+- `contract_version` (required): the version of this contract the response follows (section 2). It is not the version of the service's own API. A service whose provenance already uses `contract_version` for its own API's version moves that value to a member of its own naming, in a release that it announces as a breaking change to its own API.
 - A service adds members for the facts that matter to its answers, such as catalog releases or snapshot dates. A member a service adds is documented in its OpenAPI document.
 - An answer computed by a model also carries, in its provenance:
   - `model`: an object with `name`, the model's identifier as the caller would name it, and `version`, the immutable release of the weights or package that answered.
@@ -139,12 +139,16 @@ Every success response on a contract route carries a `provenance` object that sa
 
 ## 8. Calibration
 
-- Every probability or class score in a contract response is accompanied by a `calibration` member, on the object that holds the probability, whose value is `calibrated` or `uncalibrated`.
+- Every probability or class score in a contract response is accompanied by a `calibration` member, on the object that holds the probability, whose value is `calibrated` or `uncalibrated`. When probabilities are given as a map from class name to number, `calibration` is a member of the object that holds the map, beside it, and never a key inside it.
 - `calibrated` means the model has a published calibration measurement for this kind of input. Without one, the value is `uncalibrated`. The member is never omitted.
 - A response must not carry a trust label derived from an uncalibrated probability, such as a `reliable` flag or a confidence grade, because an agent may report the label in place of the calibration status.
 
 ```json
 {"classification": {"class": "II", "probability": 0.62, "calibration": "uncalibrated"}}
+```
+
+```json
+{"probabilities": {"Ia": 0.7, "II": 0.3}, "calibration": "uncalibrated"}
 ```
 
 ## 9. Caveats
@@ -169,7 +173,7 @@ A caveat means the answer is returned but should be read with care.
 - A service may also accept or emit the same identifier as a JSON integer, under a member it documents, for clients that already read it.
 
 ```json
-{"diaObjectId_str": "170141183460469231731687303715884105727"}
+{"diaObjectId_str": "313853700225581069"}
 ```
 
 ## 11. What a service does not answer
@@ -198,10 +202,10 @@ This table records the state on 2026-12-22, so that each service's own plan can 
 
 | Section | Crossmatch | SELDON | AstroDash |
 |---|---|---|---|
-| 3. Error body | Yes; also carries a legacy `error` string equal to `message`, which section 3 allows. | No: nests `code` and `message` under `error`, with no `retryable`, and adds `api_status`. | No: `{"detail": ...}` on some routes and `{"error": ...}` on others. |
-| 4. Codes | Yes for its six codes, which are all shared codes or its own documented ones. | Partly: `method_not_allowed`, `query_too_expensive`, `service_unavailable`, `internal_error` match; no `retryable`. | No codes. |
+| 3. Error body | Partly: the flat body with `code`, `message` and `retryable`, plus a legacy `error` string equal to `message`, which section 3 allows. An unknown path and an unexpected failure do not answer `404 not_found` and `500 internal_error` in this shape. | No: nests `code` and `message` under `error`, with no `retryable`, and adds `api_status`. | No: `{"detail": ...}` on some routes and `{"error": ...}` on others. |
+| 4. Codes | Partly: its six codes are shared codes or its own documented ones, but it has no `not_found` or `internal_error`, and recent-crossmatches ignores unknown parameters other than filter names instead of refusing them. | Partly: `invalid_parameter`, `not_found`, `method_not_allowed`, `query_too_expensive`, `service_unavailable` and `internal_error` match, with no `retryable`, and `invalid_parameter` carries no `param`. `object_not_found`, `forecast_not_found` and `range_too_large` are used where a shared code fits. | No codes. |
 | 5. Limits | Partly: REST `503 service_unavailable` with `Retry-After`, but no `retry_after_seconds` in the body. `rate_limited` and `busy` exist only in the MCP layer. | Partly: `503 service_unavailable` with `Retry-After`; no per-caller limit. | No limiter runs. |
-| 6. Several inputs | Yes for lookup: one result per input with `index` and `status`; a malformed input's `error` carries `message` and `param` but not `code` or `retryable`. | Not applicable on REST today. The model package interface already answers one outcome per object with refusal codes. | Batch returns one entry per file, without codes. |
+| 6. Several inputs | Partly, for lookup: one result per input with `index` and `status`. A malformed input's `error` carries `message` and `param` but not `code` or `retryable`, and a TNS input answered `resolver_unavailable` carries no `error` at all, so it does not say that a retry may help. | Not applicable on REST today. The model package interface already answers one outcome per object with refusal codes. | Batch returns one entry per file, without codes. |
 | 7. Provenance | Partly: a `provenance` object with `service_version`, but its `contract_version` (`1.2.0`) is the version of Crossmatch's own API contract, not this one. | No service-level provenance; each outcome names `package_name`, `package_version` and `head`, which map onto `model`. | None. |
 | 8. Calibration | Not applicable: no probabilities. | Partly: a head declares `uncertainty_calibrated` in the model package interface; responses do not carry it. | No: carries `reliable` flags beside uncalibrated probabilities. |
 | 9. Caveats | Partly: caveats are prose, in the service description and in the MCP layer, not codes. | Partly: outcome caveats carry `code` and `detail` but no `message`. | None. |
@@ -214,4 +218,4 @@ This table records the state on 2026-12-22, so that each service's own plan can 
 What the contract was written from, at the commits read on 2026-12-22:
 
 - Crossmatch (`scimma/crossmatch-service` at `e412f68`): `crossmatch/api/errors.py` (flat error body, fixed codes, `retryable`), `crossmatch/api/contract.py` (code descriptions, `envelope`, `error_response`, decimal-string identifiers), `crossmatch/core/provenance.py` (the `provenance` object), `crossmatch/api/openapi.py` (one result per input with `index` and `status`), `crossmatch/chat_mcp/limits.py` (`rate_limited` and `busy`), `crossmatch/chat_mcp/projection.py` (`does_not_answer`).
-- SELDON (`scimma/seldon-service` at `5da0d41`): `packages/seldon-model-contract/SPEC.md` (a written, versioned spec; refusal and caveat codes; readers keep unknown codes; one outcome per object), `app/seldon/api/guard.py` (fixed messages for internal errors, `503` with `Retry-After`, identifiers as decimal strings).
+- SELDON (`scimma/seldon-service` at `5da0d41`): `packages/seldon-model-contract/SPEC.md` (a written, versioned spec; refusal and caveat codes; readers keep unknown codes; one outcome per object), `app/seldon/api/guard.py` (fixed messages for internal errors, `503` with `Retry-After`, identifiers as decimal strings), `app/seldon/api/views.py` (`404 not_found` for an unknown path, `invalid_parameter`).
