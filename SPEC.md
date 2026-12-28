@@ -1,4 +1,4 @@
-# SCiMMA Agent Response Contract, version 1.0
+# SCiMMA Agent Response Contract, version 1.1
 
 This document says how a SCiMMA service answers an agent over HTTP: the shape of a refusal or error, how it says when to retry, how it answers several inputs at once, and how it carries caveats, provenance and calibration. AstroDash, Crossmatch and SELDON follow it. Each service keeps its own conformance tests; this repository holds only the text.
 
@@ -14,7 +14,7 @@ The key words "must", "must not", "should" and "may" are used in their ordinary 
 
 ## 2. Versioning
 
-- A contract version is `<major>.<minor>`, currently `1.0`. A release of this repository is tagged `v<major>.<minor>`, and a service cites the tag it follows.
+- A contract version is `<major>.<minor>`, currently `1.1`. A release of this repository is tagged `v<major>.<minor>`, and a service cites the tag it follows.
 - A minor version adds something an older reader can ignore: a code, an optional member, a new caveat.
 - A major version changes something an older reader would misread: a member's meaning, a required member, a code's meaning, or a status.
 - A code, once published, never changes its meaning and is never reused.
@@ -22,7 +22,7 @@ The key words "must", "must not", "should" and "may" are used in their ordinary 
 - A service reports the version it follows in `provenance.contract_version` (section 7).
 
 ```json
-{"provenance": {"service_version": "1.5.0", "contract_version": "1.0"}}
+{"provenance": {"service_version": "1.5.0", "contract_version": "1.1"}}
 ```
 
 ## 3. Errors and refusals
@@ -123,17 +123,55 @@ Every success response on a contract route carries a `provenance` object that sa
 - A service adds members for the facts that matter to its answers, such as catalog releases or snapshot dates. A member a service adds is documented in its OpenAPI document.
 - An answer computed by a model also carries, in its provenance:
   - `model`: an object with `name`, the model's identifier as the caller would name it, and `version`, the immutable release of the weights or package that answered.
-  - `input`: an object with `source`, which is `submitted` when the caller sent the data in the request, or `public_archive` when the service fetched public data by name. A `public_archive` input also carries `archive` (such as `wiserep`) and `name`, the name the caller asked for.
+  - `input`: an object with `source`, which is `submitted` when the caller sent the data in the request, `public_archive` when the service fetched public data by name, or `alert_stream` when the data reached the service in alerts it subscribes to.
+    - A `public_archive` input also carries `archive` (such as `wiserep`) and `name`, the name the caller asked for.
+    - An `alert_stream` input may carry `brokers`, a list of the brokers that delivered the alert, and `detection_id`, the identifier of the detection whose alert the model was run on, as a decimal string when section 10 calls for one. Both are optional, because an answer that sums up many alerts has no single detection.
+- A route whose parts can come from different models puts `model` and `input` on each part that comes from a model, as members of that part, and leaves both out of the top-level `provenance`. It does so in every response, also when only one model contributed, so that a reader always finds them in the same place. The service's OpenAPI document says which routes do this. A route that always answers from one model keeps both in `provenance`.
 - Provenance never names a resource the caller may not see (section 3).
 
 ```json
 {
   "provenance": {
     "service_version": "1.5.0",
-    "contract_version": "1.0",
+    "contract_version": "1.1",
     "model": {"name": "dash", "version": "2025.08"},
     "input": {"source": "public_archive", "archive": "wiserep", "name": "SN 2025ija"}
   }
+}
+```
+
+A model that was run on an alert:
+
+```json
+{
+  "provenance": {
+    "service_version": "0.9.0",
+    "contract_version": "1.1",
+    "model": {"name": "seldon-reference", "version": "2.1.0"},
+    "input": {"source": "alert_stream", "brokers": ["fink", "lasair"], "detection_id": "170019696011640885"}
+  }
+}
+```
+
+A route whose parts can come from different models:
+
+```json
+{
+  "provenance": {"service_version": "0.9.0", "contract_version": "1.1"},
+  "forecasts": [
+    {
+      "model": {"name": "seldon-reference", "version": "2.1.0"},
+      "input": {"source": "alert_stream", "brokers": ["fink"], "detection_id": "170019696011640885"},
+      "probabilities": {"SNIa": 0.7, "SNIIn": 0.3},
+      "calibration": "uncalibrated"
+    },
+    {
+      "model": {"name": "seldon-modular", "version": "1.1.0"},
+      "input": {"source": "alert_stream", "brokers": ["fink"], "detection_id": "170019696011640885"},
+      "probabilities": {"SNIa": 0.6, "SNIIn": 0.4},
+      "calibration": "uncalibrated"
+    }
+  ]
 }
 ```
 
